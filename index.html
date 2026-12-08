@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>消耗品入庫／出庫</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <style>
   :root { --in:#2e7d32; --out:#c62828; --line:#e0e0e0; --muted:#757575; }
   * { box-sizing: border-box; }
@@ -109,47 +111,25 @@
   }
   @media (max-width: 560px) {
   }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  header .acct { font-size: 12px; font-weight: normal; opacity: .9; }
+  header .acct a { color: #fff; margin-left: 8px; cursor: pointer; text-decoration: underline; }
+  #login { display: none; position: fixed; inset: 0; background: #f5f5f5; z-index: 50; align-items: center; justify-content: center; }
+  #login .box { background: #fff; border-radius: 12px; padding: 24px; width: min(360px, 92vw); box-shadow: 0 2px 10px rgba(0,0,0,.12); }
+  #login input { width: 100%; margin: 6px 0 12px; }
+  @media print { header .acct { display: none; } }
 </style>
-<script>
-/* ======== 設定：把 Apps Script 部署後的「網頁應用程式網址」貼在下面引號裡 ======== */
-var API_URL = '請貼上 Apps Script 網址（https://script.google.com/macros/s/.../exec）';
-/* ================================================================================= */
-
-/* 把原本的 google.script.run 換成呼叫 API，其餘程式不用改 */
-(function () {
-  var FUNCS = ['getItems', 'getRecent', 'submitRecords', 'getWeekly', 'createWeeklySheet', 'addItem'];
-  function key() { return localStorage.getItem('passcode') || ''; }
-  function call(fn, args, ok, fail) {
-    fail = fail || function (e) { alert(e.message); };
-    if (API_URL.indexOf('https://') !== 0) return fail(new Error('尚未設定 API 網址，請在 index.html 最上面的 API_URL 貼上 Apps Script 網址'));
-    var sentKey = key();
-    fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                     body: JSON.stringify({ fn: fn, args: args, key: sentKey }) })
-      .then(function (r) { return r.json(); })
-      .then(function (res) {
-        if (res.ok) return ok && ok(res.result);
-        if (res.error === '通關碼錯誤') {
-          if (sentKey !== key()) return call(fn, args, ok, fail);   // 別的請求剛輸入過新通關碼
-          var k = prompt(key() ? '通關碼不對，請重新輸入：' : '請輸入通關碼（只需輸入一次）：');
-          if (k !== null) { localStorage.setItem('passcode', k.trim()); return call(fn, args, ok, fail); }
-        }
-        fail(new Error(res.error));
-      })
-      .catch(function () { fail(new Error('連不到資料庫，請確認網路，或 API 網址是否正確、部署存取權是否為「任何人」')); });
-  }
-  function runner() {
-    var ok = null, fail = null, o = {
-      withSuccessHandler: function (f) { ok = f; return o; },
-      withFailureHandler: function (f) { fail = f; return o; } };
-    FUNCS.forEach(function (fn) { o[fn] = function () { call(fn, Array.prototype.slice.call(arguments), ok, fail); }; });
-    return o;
-  }
-  window.google = { script: { get run() { return runner(); } } };
-})();
-</script>
 </head>
 <body class="out">
-<header>消耗品入庫／出庫</header>
+<header><span>消耗品入庫／出庫</span><span class="acct no-print"><span id="who"></span><a onclick="doLogout()">登出</a></span></header>
+<div id="login"><div class="box">
+  <div style="font-size:18px;font-weight:bold;color:#1f4e78;margin-bottom:12px">消耗品系統登入</div>
+  <label>Email</label><input id="lgEmail" type="email" autocomplete="username">
+  <label>密碼</label><input id="lgPw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+  <button class="btn primary" id="lgGo" style="width:100%" onclick="doLogin()">登入</button>
+  <div id="loginMsg" class="muted" style="margin-top:10px;min-height:1.2em"></div>
+  <div class="muted" style="font-size:12px;margin-top:6px">帳號由管理者建立；忘記密碼請找 Kimi 重設。</div>
+</div></div>
 <main>
   <div id="msg" class="msg"></div>
 
@@ -185,6 +165,7 @@ var API_URL = '請貼上 Apps Script 網址（https://script.google.com/macros/s
     <div class="no-print" style="margin-top:12px;display:flex;gap:8px">
       <button class="btn primary" onclick="window.print()">列印／存成 PDF</button>
       <button class="btn" onclick="refreshStock()">重新整理</button>
+      <button class="btn" onclick="exportAll()">匯出全部資料（Excel）</button>
     </div>
   </div>
 
@@ -198,7 +179,7 @@ var API_URL = '請貼上 Apps Script 網址（https://script.google.com/macros/s
     <div id="wk"><p class="muted">選好週別後按「產生週報」。</p></div>
     <div class="no-print" id="wkActions" style="display:none;margin-top:12px;gap:8px">
       <button class="btn primary" onclick="window.print()">列印／存成 PDF</button>
-      <button class="btn" onclick="saveWeekSheet()">存成試算表分頁</button>
+      <button class="btn" onclick="exportWeek()">下載 Excel</button>
     </div>
   </div>
 
@@ -243,6 +224,246 @@ var API_URL = '請貼上 Apps Script 網址（https://script.google.com/macros/s
 </div>
 
 <script>
+/* ======================= 設定：Supabase 專案資訊 =======================
+ * 在 Supabase 後台「Project Settings → API Keys」可以找到：
+ *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
+ *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
+ * ====================================================================== */
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
+
+var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+
+/* ---------- 資料讀取 ---------- */
+function pad2(n) { return ('0' + n).slice(-2); }
+function fmtD(d) { return d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()); }
+function toDate(s) { var p = String(s).slice(0, 10).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+function chk(r) { if (r.error) throw new Error(r.error.message); return r.data; }
+async function fetchAll(table, cols, order) {      // 一次最多 1000 筆，超過就分批讀
+  var out = [], from = 0, size = 1000;
+  for (;;) {
+    var q = sb.from(table).select(cols).range(from, from + size - 1);
+    if (order) q = q.order(order, { ascending: true });
+    var rows = chk(await q);
+    out = out.concat(rows);
+    if (rows.length < size) return out;
+    from += size;
+  }
+}
+
+async function dbItems() {
+  var rows = await fetchAll('item_stock', 'id,name,spec,category,source,min_stock,location,stock', 'id');
+  return rows.map(function (r) {
+    return { id: r.id, name: r.name, spec: r.spec || '', cat: r.category || '其他', source: r.source,
+             safety: r.min_stock === null ? null : Number(r.min_stock), stock: Number(r.stock) || 0, loc: r.location || '' };
+  });
+}
+async function dbTx() {
+  var ins = await fetchAll('stock_in', 'date,item_name,type,qty,handler,note,contract_year', 'id');
+  var outs = await fetchAll('stock_out', 'date,item_name,qty,receiver,note', 'id');
+  var tx = [];
+  ins.forEach(function (r) { tx.push({ date: toDate(r.date), name: r.item_name, qty: Number(r.qty) || 0, kind: '入庫', who: r.handler || '', type: r.type || '', note: r.note || '', contract: r.contract_year || '' }); });
+  outs.forEach(function (r) { tx.push({ date: toDate(r.date), name: r.item_name, qty: Number(r.qty) || 0, kind: '出庫', who: r.receiver || '', type: '領用', note: r.note || '' }); });
+  return tx;
+}
+async function dbRecent() {
+  var a = chk(await sb.from('stock_in').select('date,item_name,qty,handler,id').order('date', { ascending: false }).order('id', { ascending: false }).limit(15));
+  var b = chk(await sb.from('stock_out').select('date,item_name,qty,receiver,id').order('date', { ascending: false }).order('id', { ascending: false }).limit(15));
+  var out = a.map(function (r) { return { kind: '入庫', date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.handler || '' }; })
+    .concat(b.map(function (r) { return { kind: '出庫', date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.receiver || '' }; }));
+  out.sort(function (x, y) { return y.sortKey - x.sortKey; });
+  return out.slice(0, 15);
+}
+
+/* ---------- 週報（管理摘要：消耗快、合約配送、出庫偏少） ---------- */
+async function dbWeekly(start) {
+  var s = toDate(start), e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7);
+  var res = await Promise.all([dbItems(), dbTx(), fetchAll('contract_items', 'id,contract_year,item_name,total_qty,unit', 'id'),
+                               fetchAll('contract_schedule', 'contract_item_id,due_date,qty', 'id')]);
+  var items = res[0], tx = res[1], byName = {}, details = [];
+  items.forEach(function (it) { byName[it.name] = { name: it.name, spec: it.spec, cat: it.cat, source: it.source, safety: it.safety, open: 0, inQ: 0, outQ: 0 }; });
+  tx.forEach(function (t) {
+    var row = byName[t.name]; if (!row) return;
+    var sign = t.kind === '入庫' ? 1 : -1;
+    if (t.date < s) row.open += sign * t.qty;
+    else if (t.date < e) {
+      if (sign > 0) row.inQ += t.qty; else row.outQ += t.qty;
+      details.push({ date: fmtD(t.date), sortKey: t.date.getTime(), kind: t.kind, name: t.name, qty: t.qty, who: t.who, type: t.type, note: t.note });
+    }
+  });
+  details.sort(function (a, b) { return a.sortKey - b.sortKey || a.kind.localeCompare(b.kind); });
+  var summary = Object.keys(byName).map(function (k) {
+    var r = byName[k], close = r.open + r.inQ - r.outQ;
+    return { name: r.name, spec: r.spec, cat: r.cat, source: r.source, open: r.open, inQ: r.inQ, outQ: r.outQ, close: close,
+             safety: r.safety, low: r.safety !== null && close <= r.safety };
+  });
+  summary.sort(function (a, b) { return (a.source + a.cat + a.name).localeCompare(b.source + b.cat + b.name); });
+  return { start: fmtD(s), end: fmtD(new Date(e.getTime() - 86400000)), details: details, summary: summary,
+           analysis: analyzeWeek(s, e, summary, tx, res[2], res[3]) };
+}
+
+function analyzeWeek(s, e, summary, tx, cItems, cSched) {
+  var DAY = 86400000, WEEK = 7 * DAY, stat = {};
+  summary.forEach(function (x) {
+    stat[x.name] = { name: x.name, spec: x.spec, source: x.source, close: x.close, thisOut: x.outQ,
+                     w: [0, 0, 0, 0, 0, 0, 0, 0], lastOut: null, firstIn: null, lastIn: null };
+  });
+  tx.forEach(function (t) {
+    var st = stat[t.name];
+    if (!st || t.date >= e) return;
+    if (t.kind === '出庫') {
+      if (!st.lastOut || t.date > st.lastOut) st.lastOut = t.date;
+      if (t.date < s) { var k = Math.floor((s - t.date) / WEEK); if (k < 8) st.w[k] += t.qty; }
+    } else if (t.type !== '盤點調整') {
+      if (!st.firstIn || t.date < st.firstIn) st.firstIn = t.date;
+      if (!st.lastIn || t.date > st.lastIn) st.lastIn = t.date;
+    }
+  });
+  var fast = [], slow = [];
+  Object.keys(stat).forEach(function (n) {
+    var st = stat[n];
+    var prev8 = st.w.reduce(function (a, b) { return a + b; }, 0);
+    var avg = prev8 / 8, last4 = st.thisOut + st.w[0] + st.w[1] + st.w[2], rate = (st.thisOut + prev8) / 9;
+    var weeksLeft = rate > 0 ? st.close / rate : null;
+    var surge = st.thisOut >= 2 && st.thisOut >= avg * 1.5 && st.thisOut > avg;
+    if (last4 > 0) fast.push({ name: n, spec: st.spec, source: st.source, thisOut: st.thisOut, avg: Math.round(avg * 10) / 10,
+                               last4: last4, close: st.close, weeksLeft: weeksLeft === null ? null : Math.round(weeksLeft * 10) / 10,
+                               surge: surge, short: weeksLeft !== null && weeksLeft < 4 });
+    var newItem = st.firstIn && (e - st.firstIn) < 28 * DAY;
+    if (st.close > 0 && last4 + st.w[3] + st.w[4] + st.w[5] + st.w[6] + st.w[7] === 0 && !newItem)
+      slow.push({ name: n, spec: st.spec, source: st.source, close: st.close,
+                  lastOut: st.lastOut ? fmtD(st.lastOut) : '115年以來沒有領用紀錄', lastIn: st.lastIn ? fmtD(st.lastIn) : '' });
+  });
+  fast.sort(function (a, b) { return (b.surge - a.surge) || (b.short - a.short) || (b.last4 - a.last4); });
+  slow.sort(function (a, b) { return b.close - a.close; });
+  return { fast: fast.slice(0, 10), slow: slow.slice(0, 10), slowTotal: slow.length,
+           shortCount: fast.filter(function (f) { return f.short; }).length,
+           surgeCount: fast.filter(function (f) { return f.surge; }).length,
+           contract: contractWeek(s, e, tx, cItems, cSched) };
+}
+
+function contractWeek(s, e, tx, cItems, cSched) {
+  var sched = {};
+  cSched.forEach(function (x) { (sched[x.contract_item_id] = sched[x.contract_item_id] || []).push({ d: toDate(x.due_date), q: Number(x.qty) || 0 }); });
+  var rows = cItems.map(function (c) {
+    var list = (sched[c.id] || []).sort(function (a, b) { return a.d - b.d; });
+    var due = 0, dueThisWeek = 0, next = null;
+    list.forEach(function (x) {
+      if (!x.q) return;
+      if (x.d < e) due += x.q;
+      if (x.d >= s && x.d < e) dueThisWeek += x.q;
+      if (x.d >= e && !next) next = x;
+    });
+    var got = 0, gotThisWeek = 0, lastGot = null;
+    tx.forEach(function (t) {
+      if (t.kind !== '入庫' || t.name !== c.item_name || t.contract !== c.contract_year || t.date >= e) return;
+      got += t.qty; if (t.date >= s) gotThisWeek += t.qty;
+      if (!lastGot || t.date > lastGot) lastGot = t.date;
+    });
+    var diff = got - due, unit = String(c.unit || '');
+    var status = diff !== 0 && unit.indexOf('待') >= 0 ? '單位待確認' : (diff < 0 ? '延遲／短少' : (diff > 0 ? '提前／超量' : (due > 0 ? '準時' : '尚未到期')));
+    return { name: c.item_name, total: Number(c.total_qty) || 0, due: due, got: got, diff: diff, status: status,
+             dueThisWeek: dueThisWeek, gotThisWeek: gotThisWeek, lastGot: lastGot ? fmtD(lastGot) : '',
+             next: next ? fmtD(next.d) + '（' + next.q + '）' : '合約已配送完畢' };
+  });
+  var issues = rows.filter(function (x) { return x.diff !== 0 || x.dueThisWeek > 0; });
+  issues.sort(function (a, b) { return a.diff - b.diff; });
+  return { rows: issues, late: rows.filter(function (x) { return x.status === '延遲／短少'; }).length,
+           onTime: rows.filter(function (x) { return x.status === '準時'; }).length, total: rows.length };
+}
+
+/* ---------- 寫入 ---------- */
+async function dbSubmit(p) {
+  if (!p.date) throw new Error('請選擇日期');
+  var n = chk(await sb.rpc('submit_records', { payload: p }));
+  var r = await Promise.all([dbItems(), dbRecent()]);
+  return { ok: true, count: n, items: r[0], recent: r[1] };
+}
+async function dbAddItem(item) {
+  var name = chk(await sb.rpc('add_item', { item: item }));
+  return { ok: true, name: name, items: await dbItems() };
+}
+
+/* ---------- 匯出 Excel ---------- */
+var LAST_WEEK = null;
+function xlsxDownload(sheets, filename) {
+  if (!window.XLSX) throw new Error('匯出元件還沒載入，請重新整理後再試');
+  var wb = XLSX.utils.book_new();
+  sheets.forEach(function (sh) { var ws = XLSX.utils.aoa_to_sheet(sh.rows); ws['!cols'] = sh.rows[0].map(function () { return { wch: 16 }; }); XLSX.utils.book_append_sheet(wb, ws, sh.name); });
+  XLSX.writeFile(wb, filename);
+}
+function exportWeek() {
+  var w = LAST_WEEK; if (!w) return showErr({ message: '請先產生週報' });
+  var a = w.analysis;
+  xlsxDownload([
+    { name: '庫存一覽', rows: [['來源', '類別', '品項', '規格/單位', '上週結存', '本週入庫', '本週出庫', '本週結存', '最低庫存', '提醒']]
+        .concat(w.summary.map(function (x) { return [x.source, x.cat, x.name, x.spec, x.open, x.inQ, x.outQ, x.close, x.safety === null ? '' : x.safety, x.low ? '低於最低庫存' : '']; })) },
+    { name: '進出明細', rows: [['日期', '進/出', '類型', '品項', '數量', '人員', '備註']]
+        .concat(w.details.map(function (d) { return [d.date, d.kind, d.type, d.name, d.qty, d.who, d.note]; })) },
+    { name: '消耗快品項', rows: [['品項', '本週領用', '過去8週平均', '近4週領用', '目前庫存', '約可撐(週)', '本週暴增', '快不夠']]
+        .concat(a.fast.map(function (f) { return [f.name, f.thisOut, f.avg, f.last4, f.close, f.weeksLeft === null ? '' : f.weeksLeft, f.surge ? '是' : '', f.short ? '是' : '']; })) },
+    { name: '合約配送', rows: [['品項', '合約量', '截至本週應到', '實到', '差異', '狀態', '本週應到', '本週實到', '最近進貨', '下次配送']]
+        .concat(a.contract.rows.map(function (c) { return [c.name, c.total, c.due, c.got, c.diff, c.status, c.dueThisWeek, c.gotThisWeek, c.lastGot, c.next]; })) },
+    { name: '出庫偏少', rows: [['品項', '目前庫存', '最近領用', '最近入庫']].concat(a.slow.map(function (x) { return [x.name, x.close, x.lastOut, x.lastIn]; })) }
+  ], '消耗品週報_' + w.start.replace(/\//g, '') + '.xlsx');
+}
+async function exportAll() {
+  try {
+    showOk('準備匯出中…');
+    var r = await Promise.all([fetchAll('item_stock', '*', 'id'), fetchAll('stock_in', '*', 'id'), fetchAll('stock_out', '*', 'id')]);
+    xlsxDownload([
+      { name: '品項', rows: [['品項編號', '品項名稱', '規格/單位', '類別', '來源', '最低庫存', '存放地點', '目前庫存', '舊表名稱', '備註']]
+          .concat(r[0].map(function (x) { return [x.id, x.name, x.spec, x.category, x.source, x.min_stock === null ? '' : x.min_stock, x.location, Number(x.stock), x.old_name, x.note]; })) },
+      { name: '入庫紀錄', rows: [['日期', '品項名稱', '類型', '數量', '單價', '有效期限', '廠商', '經手人', '存放地點', '合約年度', '備註', '建立者']]
+          .concat(r[1].map(function (x) { return [x.date, x.item_name, x.type, Number(x.qty), x.unit_price === null ? '' : Number(x.unit_price), x.expiry || '', x.vendor, x.handler, x.location, x.contract_year, x.note, x.created_by || '']; })) },
+      { name: '領用紀錄', rows: [['日期', '品項名稱', '數量', '領用人', '登記人', '備註', '建立者']]
+          .concat(r[2].map(function (x) { return [x.date, x.item_name, Number(x.qty), x.receiver, x.recorder, x.note, x.created_by || '']; })) }
+    ], '消耗品資料_' + ymd(new Date()).replace(/-/g, '') + '.xlsx');
+    showOk('已下載全部資料。');
+  } catch (e) { showErr(e); }
+}
+
+/* ---------- 讓原本的畫面程式照常呼叫（API.run.xxx） ---------- */
+var API = { get run() {
+  var ok = function () {}, fail = function (e) { showErr(e); }, o = {
+    withSuccessHandler: function (f) { ok = f; return o; },
+    withFailureHandler: function (f) { fail = f; return o; } };
+  var map = { getItems: dbItems, getRecent: dbRecent, getWeekly: async function (s) { LAST_WEEK = await dbWeekly(s); return LAST_WEEK; },
+              submitRecords: dbSubmit, addItem: dbAddItem };
+  Object.keys(map).forEach(function (k) {
+    o[k] = function () {
+      if (!sb) return fail(new Error('尚未設定 Supabase：請在 index.html 上方貼上 SUPABASE_URL 和 SUPABASE_KEY'));
+      map[k].apply(null, arguments).then(function (r) { ok(r); }, function (e) {
+        if (/JWT|not authenticated|permission denied/i.test(e.message)) { showLogin('登入逾時，請重新登入'); }
+        fail(e);
+      });
+    };
+  });
+  return o;
+} };
+
+/* ---------- 登入 ---------- */
+function showLogin(msg) { $('login').style.display = 'flex'; $('loginMsg').textContent = msg || ''; }
+async function doLogin() {
+  var email = $('lgEmail').value.trim(), pw = $('lgPw').value;
+  if (!email || !pw) return ($('loginMsg').textContent = '請輸入 Email 和密碼');
+  $('lgGo').disabled = true; $('loginMsg').textContent = '登入中…';
+  var r = await sb.auth.signInWithPassword({ email: email, password: pw });
+  $('lgGo').disabled = false;
+  if (r.error) return ($('loginMsg').textContent = '登入失敗：' + (/Invalid login/i.test(r.error.message) ? 'Email 或密碼不對' : r.error.message));
+  localStorage.setItem('lastEmail', email);
+  $('login').style.display = 'none'; $('who').textContent = email; init();
+}
+async function doLogout() { await sb.auth.signOut(); location.reload(); }
+async function boot() {
+  if (!sb) { showErr({ message: '尚未設定 Supabase：請在 index.html 上方貼上 SUPABASE_URL 和 SUPABASE_KEY' }); return; }
+  $('lgEmail').value = localStorage.getItem('lastEmail') || '';
+  var s = (await sb.auth.getSession()).data.session;
+  if (s) { $('who').textContent = s.user.email; init(); } else showLogin();
+}
+
+</script>
+<script>
 var ITEMS = [], MODE = 'out', SEL = {};   // SEL[name] = {qty, exp}
 
 function $(id) { return document.getElementById(id); }
@@ -254,9 +475,9 @@ function init() {
   $('person').value = localStorage.getItem('person') || '';
   var mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
   $('wkStart').value = ymd(mon);
-  google.script.run.withSuccessHandler(function (items) { ITEMS = items; render(); })
+  API.run.withSuccessHandler(function (items) { ITEMS = items; render(); })
     .withFailureHandler(showErr).getItems();
-  google.script.run.withSuccessHandler(renderRecent).withFailureHandler(function () { $('recent').textContent = '無法載入'; }).getRecent();
+  API.run.withSuccessHandler(renderRecent).withFailureHandler(function () { $('recent').textContent = '無法載入'; }).getRecent();
 }
 
 function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
@@ -267,7 +488,7 @@ function shiftWeek(n) {
 function loadWeek() {
   if (!$('wkStart').value) return showErr({ message: '請選擇週報起始日' });
   $('wk').innerHTML = '<p class="muted">計算中…</p>'; $('wkActions').style.display = 'none';
-  google.script.run.withSuccessHandler(renderWeek).withFailureHandler(showErr).getWeekly($('wkStart').value);
+  API.run.withSuccessHandler(renderWeek).withFailureHandler(showErr).getWeekly($('wkStart').value);
 }
 function renderWeek(w) {
   var h = '<h2 style="font-size:18px;margin:12px 0 4px">消耗品每週進出狀況表</h2><div class="muted">期間：' + w.start + ' ～ ' + w.end + '　製表：' + esc($('person').value || '') + '　列印日期：' + ymd(new Date()).replace(/-/g, '/') + '</div>';
@@ -295,7 +516,7 @@ var LASTWK = null, STF = 'ok';
 function stockState(it) { return it.stock <= 0 ? 'zero' : (it.safety !== null && it.stock <= it.safety ? 'low' : 'ok'); }
 function refreshStock() {
   $('stock').innerHTML = '<p class="muted">更新中…</p>';
-  google.script.run.withSuccessHandler(function (items) { ITEMS = items; renderStock(); }).withFailureHandler(showErr).getItems();
+  API.run.withSuccessHandler(function (items) { ITEMS = items; renderStock(); }).withFailureHandler(showErr).getItems();
 }
 function pickSt(f) { STF = f; renderStock(); }
 function renderStock() {
@@ -321,7 +542,7 @@ function renderStock() {
     h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty">' + it.stock +
       '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td><span class="badge ' + st + '">' + lbl + '</span></td></tr>';
   });
-  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在試算表「品項」分頁填入最低庫存才會判斷。</div>';
+  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。</div>';
 }
 function mgmt(a) {
   if (!a) return '';
@@ -348,13 +569,6 @@ function mgmt(a) {
   return h;
 }
 function kpi(n, label, warn) { return '<div class="kpi' + (warn ? ' warn' : '') + '"><b>' + n + '</b><span>' + label + '</span></div>'; }
-function saveWeekSheet() {
-  showOk('建立分頁中…');
-  google.script.run.withSuccessHandler(function (r) {
-    var m = $('msg'); m.className = 'msg ok';
-    m.innerHTML = '已存成分頁「' + esc(r.name) + '」。<a href="' + esc(r.url) + '" target="_blank">開啟試算表</a>';
-  }).withFailureHandler(showErr).createWeeklySheet($('wkStart').value);
-}
 function usageCount() { return Object.keys(usage()).length; }
 function setMode(m) {
   MODE = m;
@@ -456,7 +670,7 @@ function saveItem() {
                min: $('nMin').value, loc: $('nLoc').value.trim() };
   if (!item.name) return showErr({ message: '請填寫品名' });
   $('nGo').disabled = true; $('nGo').textContent = '新增中…';
-  google.script.run.withSuccessHandler(function (res) {
+  API.run.withSuccessHandler(function (res) {
     ITEMS = res.items; SEL[res.name] = { qty: 1, exp: '' };
     ['nName', 'nSpec', 'nMin', 'nLoc', 'nCatNew'].forEach(function (id) { $(id).value = ''; });
     $('addform').className = 'addform'; $('nGo').disabled = false; $('nGo').textContent = '新增並勾選';
@@ -507,7 +721,7 @@ function submit() {
   localStorage.setItem('person', payload.person);
   $('go').disabled = true; $('go').textContent = '儲存中…';
   var sentNames = Object.keys(SEL);
-  google.script.run.withSuccessHandler(function (res) {
+  API.run.withSuccessHandler(function (res) {
     var use = usage(); sentNames.forEach(function (n) { use[n] = (use[n] || 0) + 1; });
     localStorage.setItem('usage_' + MODE, JSON.stringify(use));
     SEL = {}; ITEMS = res.items; $('note').value = '';
@@ -528,7 +742,7 @@ function renderRecent(rows) {
 function showOk(t) { var m = $('msg'); m.className = 'msg ok'; m.textContent = t; window.scrollTo(0, 0); }
 function showErr(e) { var m = $('msg'); m.className = 'msg err'; m.textContent = (e && e.message) || String(e); window.scrollTo(0, 0); }
 
-init();
+boot();
 </script>
 </body>
 </html>
