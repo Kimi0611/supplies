@@ -119,6 +119,19 @@
   #login .box { background: #fff; border-radius: 12px; padding: 24px; width: min(360px, 92vw); box-shadow: 0 2px 10px rgba(0,0,0,.12); }
   #login input { width: 100%; margin: 6px 0 12px; }
   @media print { header .acct { display: none; } }
+  .mini { padding: 3px 8px; font-size: 12px; border: 1px solid #90a4ae; background: #fff; color: #1f4e78; border-radius: 4px; cursor: pointer; }
+  #modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 40; align-items: flex-start; justify-content: center; overflow: auto; padding: 24px 8px; }
+  #modal .box { background: #fff; border-radius: 12px; padding: 18px; width: min(560px, 96vw); }
+  #modal h3 { margin: 0 0 10px; color: #1f4e78; }
+  #modal .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  #modal label { display: block; font-size: 13px; color: #616161; margin-top: 6px; }
+  #modal input, #modal select { width: 100%; padding: 8px; font-size: 15px; border: 1px solid #bdbdbd; border-radius: 6px; box-sizing: border-box; }
+  #modal .acts { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  #modal .danger { border-color: #c62828; color: #c62828; margin-left: auto; }
+  #modal .sec { border-top: 1px solid #e0e0e0; margin-top: 14px; padding-top: 10px; }
+  .recbar { display: flex; gap: 8px; margin-bottom: 8px; }
+  .recbar input { flex: 1; }
+  @media print { .mini, #modal { display: none !important; } }
 </style>
 </head>
 <body class="out">
@@ -216,10 +229,12 @@
   </div>
 
   <div class="card no-wk">
-    <div style="font-weight:bold;margin-bottom:6px">最近紀錄</div>
+    <div style="font-weight:bold;margin-bottom:6px">最近紀錄 <span class="muted" style="font-weight:normal;font-size:12px">（登記錯了可以按「修改」）</span></div>
+    <div class="recbar"><input id="recq" type="search" placeholder="🔍 查某個品項的紀錄（輸入品名）" onkeydown="if(event.key==='Enter')searchRecent()"><button class="btn" onclick="searchRecent()">查詢</button></div>
     <div id="recent">載入中…</div>
   </div>
 </main>
+<div id="modal" onclick="if(event.target===this)closeModal()"><div class="box" id="modalBox"></div></div>
 <div class="bar no-wk">
   <div class="sum" id="sum">尚未勾選品項</div>
   <button id="go" class="out" onclick="submit()" disabled>確認出庫</button>
@@ -231,8 +246,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -288,13 +303,15 @@ async function dbTx() {
   outs.forEach(function (r) { tx.push({ date: toDate(r.date), name: r.item_name, qty: Number(r.qty) || 0, kind: '出庫', who: r.receiver || '', type: '領用', note: r.note || '' }); });
   return tx;
 }
-async function dbRecent() {
-  var a = chk(await sb.from('stock_in').select('date,item_name,qty,handler,id').order('date', { ascending: false }).order('id', { ascending: false }).limit(15));
-  var b = chk(await sb.from('stock_out').select('date,item_name,qty,receiver,id').order('date', { ascending: false }).order('id', { ascending: false }).limit(15));
-  var out = a.map(function (r) { return { kind: '入庫', date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.handler || '' }; })
-    .concat(b.map(function (r) { return { kind: '出庫', date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.receiver || '' }; }));
+async function dbRecent(q) {
+  var qi = sb.from('stock_in').select('id,date,item_name,qty,handler,type,expiry,note').order('date', { ascending: false }).order('id', { ascending: false }).limit(q ? 50 : 15);
+  var qo = sb.from('stock_out').select('id,date,item_name,qty,receiver,note').order('date', { ascending: false }).order('id', { ascending: false }).limit(q ? 50 : 15);
+  if (q) { qi = qi.ilike('item_name', '%' + q + '%'); qo = qo.ilike('item_name', '%' + q + '%'); }
+  var a = chk(await qi), b = chk(await qo);
+  var out = a.map(function (r) { return { kind: '入庫', k: 'in', id: r.id, raw: r.date, date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.handler || '', type: r.type || '', exp: r.expiry || '', note: r.note || '' }; })
+    .concat(b.map(function (r) { return { kind: '出庫', k: 'out', id: r.id, raw: r.date, date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.receiver || '', note: r.note || '' }; }));
   out.sort(function (x, y) { return y.sortKey - x.sortKey; });
-  return out.slice(0, 15);
+  return out.slice(0, q ? 100 : 15);
 }
 
 /* ---------- 週報（管理摘要：消耗快、合約配送、出庫偏少） ---------- */
@@ -451,7 +468,11 @@ var API = { get run() {
     withSuccessHandler: function (f) { ok = f; return o; },
     withFailureHandler: function (f) { fail = f; return o; } };
   var map = { getItems: dbItems, getRecent: dbRecent, getWeekly: async function (s) { LAST_WEEK = await dbWeekly(s); return LAST_WEEK; },
-              submitRecords: dbSubmit, addItem: dbAddItem };
+              submitRecords: dbSubmit, addItem: dbAddItem,
+              updateRecord: function (k, id, f) { return sb.rpc('update_record', { kind: k, rid: id, f: f }).then(chk); },
+              deleteRecord: function (k, id) { return sb.rpc('delete_record', { kind: k, rid: id }).then(chk); },
+              updateItem: function (id, f) { return sb.rpc('update_item', { iid: id, f: f }).then(chk); },
+              adjustStock: function (n, q, d, p, note) { return sb.rpc('adjust_stock', { p_name: n, actual: Number(q), p_date: d || null, p_person: p, p_note: note }).then(chk); } };
   Object.keys(map).forEach(function (k) {
     o[k] = function () {
       if (!sb) return fail(new Error('尚未設定 Supabase：請在 index.html 上方貼上 SUPABASE_URL 和 SUPABASE_KEY'));
@@ -562,14 +583,14 @@ function renderStock() {
   var h = '<h2 style="font-size:18px;margin:8px 0 4px">消耗品目前庫存表</h2><div class="muted">截至 ' + ymd(d).replace(/-/g, '/') + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) +
     '　共 ' + list.length + ' 項' + (src ? '（' + src + '）' : '') + '</div>';
   if (!list.length) { $('stock').innerHTML = h + '<p class="muted">沒有符合的品項。</p>'; return; }
-  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">庫存</th><th class="n wide">最低庫存</th><th>保存期限</th><th>狀態</th></tr></thead>';
+  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">庫存</th><th class="n wide">最低庫存</th><th>保存期限</th><th>狀態</th><th class="no-print"></th></tr></thead>';
   var last = null;
   list.forEach(function (it) {
-    if (it.cat !== last) { h += '<tr class="cat"><td colspan="7">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
+    if (it.cat !== last) { h += '<tr class="cat"><td colspan="8">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
     var st = stockState(it), lbl = { ok: '正常', low: '偏低', zero: '無庫存' }[st];
     h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty">' + it.stock +
       '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td style="white-space:nowrap">' + expCell(it) +
-      '</td><td><span class="badge ' + st + '">' + lbl + '</span></td></tr>';
+      '</td><td><span class="badge ' + st + '">' + lbl + '</span></td><td class="no-print"><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td></tr>';
   });
   $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。「保存期限」取目前庫存中最早到期的一批（先進先出推算），30 天內到期標橘色、已過期標紅色；入庫時填的保存期限才會顯示。</div>';
 }
@@ -759,13 +780,84 @@ function submit() {
   }).withFailureHandler(function (e) { showErr(e); updateBar(); }).submitRecords(payload);
 }
 
+var RECENT = [];
 function renderRecent(rows) {
-  if (!rows || !rows.length) { $('recent').textContent = '還沒有紀錄'; return; }
-  $('recent').innerHTML = '<table><tr><th>日期</th><th></th><th>品項</th><th>數量</th><th>人員</th></tr>' +
-    rows.map(function (r) {
+  RECENT = rows || [];
+  if (!RECENT.length) { $('recent').textContent = $('recq') && $('recq').value.trim() ? '查不到這個品項的紀錄' : '還沒有紀錄'; return; }
+  $('recent').innerHTML = '<table><tr><th>日期</th><th></th><th>品項</th><th>數量</th><th>人員</th><th></th></tr>' +
+    RECENT.map(function (r, i) {
       return '<tr><td>' + esc(r.date) + '</td><td><span class="tag ' + r.kind + '">' + r.kind + '</span></td><td>' +
-        esc(r.name) + '</td><td>' + esc(r.qty) + '</td><td>' + esc(r.who) + '</td></tr>';
+        esc(r.name) + (r.exp ? '<div class="muted" style="font-size:11px">期限 ' + esc(r.exp.replace(/-/g, '/')) + '</div>' : '') + '</td><td>' + esc(r.qty) + '</td><td>' + esc(r.who) +
+        '</td><td><button class="mini" onclick="editRecord(' + i + ')">修改</button></td></tr>';
     }).join('') + '</table>';
+}
+function searchRecent() {
+  $('recent').textContent = '查詢中…';
+  API.run.withSuccessHandler(renderRecent).withFailureHandler(showErr).getRecent($('recq').value.trim());
+}
+function closeModal() { $('modal').style.display = 'none'; }
+function openModal(html) { $('modalBox').innerHTML = html; $('modal').style.display = 'flex'; }
+function itemOptions(sel) {
+  return ITEMS.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'zh-Hant'); })
+    .map(function (it) { return '<option' + (it.name === sel ? ' selected' : '') + '>' + esc(it.name) + '</option>'; }).join('');
+}
+function editRecord(i) {
+  var r = RECENT[i], isIn = r.k === 'in';
+  openModal('<h3>修改' + r.kind + '紀錄</h3><div class="row2">' +
+    '<div><label>日期</label><input type="date" id="eDate" value="' + esc(r.raw) + '"></div>' +
+    '<div><label>數量</label><input type="number" id="eQty" min="0" step="any" value="' + esc(r.qty) + '"></div>' +
+    '<div style="grid-column:1/3"><label>品項</label><select id="eName">' + itemOptions(r.name) + '</select></div>' +
+    '<div><label>' + (isIn ? '經手人' : '領用人') + '</label><input id="eWho" value="' + esc(r.who) + '"></div>' +
+    (isIn ? '<div><label>類型</label><input id="eType" value="' + esc(r.type) + '"></div><div><label>保存期限</label><input type="date" id="eExp" value="' + esc(r.exp) + '"></div>' : '') +
+    '<div style="grid-column:1/3"><label>備註</label><input id="eNote" value="' + esc(r.note) + '"></div></div>' +
+    '<div class="acts"><button class="btn primary" onclick="saveRecord(' + i + ')">儲存修改</button><button class="btn" onclick="closeModal()">取消</button>' +
+    '<button class="btn danger" onclick="delRecord(' + i + ')">刪除這筆</button></div>');
+}
+function afterChange(msg) {
+  return function () {
+    closeModal(); showOk(msg);
+    API.run.withSuccessHandler(function (items) { ITEMS = items; if (MODE === 'st') renderStock(); else render(); }).getItems();
+    if ($('recq')) searchRecent();
+  };
+}
+function saveRecord(i) {
+  var r = RECENT[i], f = { date: $('eDate').value, name: $('eName').value, qty: $('eQty').value, who: $('eWho').value.trim(), note: $('eNote').value.trim() };
+  if (r.k === 'in') { f.type = $('eType').value.trim(); f.exp = $('eExp').value; }
+  API.run.withSuccessHandler(afterChange('已修改這筆' + r.kind + '紀錄。')).withFailureHandler(function (e) { alert(e.message); }).updateRecord(r.k, r.id, f);
+}
+function delRecord(i) {
+  var r = RECENT[i];
+  if (!confirm('確定要刪除這筆' + r.kind + '紀錄嗎？\n' + r.date + '　' + r.name + '　數量 ' + r.qty + '\n刪除後無法復原。')) return;
+  API.run.withSuccessHandler(afterChange('已刪除這筆' + r.kind + '紀錄。')).withFailureHandler(function (e) { alert(e.message); }).deleteRecord(r.k, r.id);
+}
+function editItem(id) {
+  var it = ITEMS.filter(function (x) { return x.id === id; })[0]; if (!it) return;
+  var cats = {}; ITEMS.forEach(function (x) { cats[x.cat] = 1; });
+  openModal('<h3>修改品項：' + esc(it.name) + '</h3><div class="row2">' +
+    '<div style="grid-column:1/3"><label>品名（改名後所有紀錄會一起更新）</label><input id="iName" value="' + esc(it.name) + '"></div>' +
+    '<div><label>規格／單位</label><input id="iSpec" value="' + esc(it.spec) + '"></div>' +
+    '<div><label>類別</label><input id="iCat" list="catList" value="' + esc(it.cat) + '"><datalist id="catList">' + Object.keys(cats).map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</datalist></div>' +
+    '<div><label>來源</label><select id="iSrc"><option' + (it.source === '院採購' ? ' selected' : '') + '>院採購</option><option' + (it.source === '庇護工場合約' ? ' selected' : '') + '>庇護工場合約</option></select></div>' +
+    '<div><label>最低庫存（空白＝不提醒）</label><input type="number" min="0" id="iMin" value="' + (it.safety === null ? '' : it.safety) + '"></div>' +
+    '<div style="grid-column:1/3"><label>存放地點</label><input id="iLoc" value="' + esc(it.loc || '') + '"></div></div>' +
+    '<div class="acts"><button class="btn primary" onclick="saveItemEdit(\'' + esc(it.id) + '\')">儲存品項資料</button><button class="btn" onclick="closeModal()">取消</button></div>' +
+    '<div class="sec"><b>盤點調整庫存</b><div class="muted" style="font-size:12px">系統目前庫存 <b>' + it.stock + '</b>。輸入實際點到的數量，系統會自動補一筆「盤點調整」紀錄，讓庫存變成這個數字。</div>' +
+    '<div class="row2"><div><label>實際數量</label><input type="number" min="0" step="any" id="aQty" value="' + it.stock + '"></div>' +
+    '<div><label>盤點日期</label><input type="date" id="aDate" value="' + ymd(new Date()) + '"></div>' +
+    '<div style="grid-column:1/3"><label>備註（選填）</label><input id="aNote" placeholder="例如：年終盤點、破損報廢"></div></div>' +
+    '<div class="acts"><button class="btn primary" onclick="doAdjust(\'' + esc(it.id) + '\')">調整庫存</button></div></div>');
+}
+function saveItemEdit(id) {
+  var f = { name: $('iName').value.trim(), spec: $('iSpec').value.trim(), cat: $('iCat').value.trim(), source: $('iSrc').value, min: $('iMin').value, loc: $('iLoc').value.trim() };
+  API.run.withSuccessHandler(afterChange('已更新品項「' + f.name + '」。')).withFailureHandler(function (e) { alert(e.message); }).updateItem(id, f);
+}
+function doAdjust(id) {
+  var it = ITEMS.filter(function (x) { return x.id === id; })[0], q = $('aQty').value;
+  if (q === '' || Number(q) < 0) return alert('請輸入 0 以上的實際數量');
+  if (Number(q) === it.stock) return alert('實際數量和系統庫存一樣，不需要調整');
+  if (!confirm('把「' + it.name + '」庫存從 ' + it.stock + ' 調整成 ' + q + '？')) return;
+  API.run.withSuccessHandler(afterChange('已將「' + it.name + '」庫存調整為 ' + q + '。')).withFailureHandler(function (e) { alert(e.message); })
+    .adjustStock(it.name, q, $('aDate').value, $('person').value.trim(), $('aNote').value.trim());
 }
 
 function showOk(t) { var m = $('msg'); m.className = 'msg ok'; m.textContent = t; window.scrollTo(0, 0); }
