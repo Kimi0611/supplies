@@ -80,6 +80,7 @@
   .addform { display: none; border: 1px solid #90caf9; background: #f3f8fd; border-radius: 8px; padding: 12px; margin-top: 10px; }
   .addform.open { display: block; }
   .addform .grid { margin-bottom: 8px; }
+  body.out .only-in-add { display: none; }
   .wkbar { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
   .wkbar > div { flex: 1; min-width: 140px; }
   .btn { padding: 9px 14px; font-size: 15px; border: 1px solid #1f4e78; background: #fff; color: #1f4e78; border-radius: 6px; cursor: pointer; }
@@ -204,7 +205,8 @@
         <div><label>類別</label><select id="nCat" onchange="$('nCatNew').style.display = this.value === '__new' ? 'block' : 'none'"></select>
           <input id="nCatNew" placeholder="輸入新類別" style="display:none;margin-top:6px"></div>
         <div><label>最低庫存（選填）</label><input id="nMin" type="number" min="0" inputmode="numeric" placeholder="低於這個數量會提醒"></div>
-        <div style="grid-column:1/3"><label>存放地點（選填）</label><input id="nLoc" placeholder="例如：B108會議室後方儲藏室"></div>
+        <div><label>存放地點（選填）</label><input id="nLoc" placeholder="例如：B108會議室後方儲藏室"></div>
+        <div class="only-in-add"><label>這批的保存期限（選填）</label><input id="nExp" type="date"></div>
       </div>
       <div style="display:flex;gap:8px">
         <button class="btn primary" id="nGo" onclick="saveItem()">新增並勾選</button>
@@ -229,8 +231,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -698,8 +700,8 @@ function saveItem() {
   if (!item.name) return showErr({ message: '請填寫品名' });
   $('nGo').disabled = true; $('nGo').textContent = '新增中…';
   API.run.withSuccessHandler(function (res) {
-    ITEMS = res.items; SEL[res.name] = { qty: 1, exp: '' };
-    ['nName', 'nSpec', 'nMin', 'nLoc', 'nCatNew'].forEach(function (id) { $(id).value = ''; });
+    ITEMS = res.items; SEL[res.name] = { qty: 1, exp: MODE === 'in' ? $('nExp').value : '' };
+    ['nName', 'nSpec', 'nMin', 'nLoc', 'nCatNew', 'nExp'].forEach(function (id) { $(id).value = ''; });
     $('addform').className = 'addform'; $('nGo').disabled = false; $('nGo').textContent = '新增並勾選';
     CAT = ''; $('q').value = ''; $('onlySel').checked = true;
     render();
