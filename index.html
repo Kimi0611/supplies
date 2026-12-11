@@ -229,8 +229,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -252,11 +252,31 @@ async function fetchAll(table, cols, order) {      // 一次最多 1000 筆，�
 }
 
 async function dbItems() {
-  var rows = await fetchAll('item_stock', 'id,name,spec,category,source,min_stock,location,stock', 'id');
-  return rows.map(function (r) {
-    return { id: r.id, name: r.name, spec: r.spec || '', cat: r.category || '其他', source: r.source,
-             safety: r.min_stock === null ? null : Number(r.min_stock), stock: Number(r.stock) || 0, loc: r.location || '' };
+  var res = await Promise.all([fetchAll('item_stock', 'id,name,spec,category,source,min_stock,location,stock', 'id'),
+                               fetchAll('stock_in', 'id,date,item_name,qty,expiry', 'id')]);
+  var ins = {};
+  res[1].forEach(function (r) { (ins[r.item_name] = ins[r.item_name] || []).push(r); });
+  return res[0].map(function (r) {
+    var it = { id: r.id, name: r.name, spec: r.spec || '', cat: r.category || '其他', source: r.source,
+               safety: r.min_stock === null ? null : Number(r.min_stock), stock: Number(r.stock) || 0, loc: r.location || '', exp: '', expN: 0 };
+    // 先進先出：目前庫存視為最近幾批入庫剩下的，取其中最早的保存期限
+    var left = it.stock, list = (ins[r.name] || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : b.id - a.id); });
+    var exps = {};
+    for (var i = 0; i < list.length && left > 0; i++) {
+      var q = Number(list[i].qty) || 0; if (q <= 0) continue;
+      if (list[i].expiry) exps[list[i].expiry] = 1;
+      left -= q;
+    }
+    var ks = Object.keys(exps).sort();
+    if (ks.length) { it.exp = ks[0]; it.expN = ks.length; }
+    return it;
   });
+}
+function expState(it) {           // '' | 'soon'（30 天內）| 'over'（已過期）
+  if (!it.exp || it.stock <= 0) return '';
+  var today = new Date(); today.setHours(0, 0, 0, 0);
+  var days = Math.round((toDate(it.exp) - today) / 86400000);
+  return days < 0 ? 'over' : (days <= 30 ? 'soon' : '');
 }
 async function dbTx() {
   var ins = await fetchAll('stock_in', 'date,item_name,type,qty,handler,note,contract_year', 'id');
@@ -414,7 +434,7 @@ async function exportAll() {
     xlsxDownload([
       { name: '品項', rows: [['品項編號', '品項名稱', '規格/單位', '類別', '來源', '最低庫存', '存放地點', '目前庫存', '舊表名稱', '備註']]
           .concat(r[0].map(function (x) { return [x.id, x.name, x.spec, x.category, x.source, x.min_stock === null ? '' : x.min_stock, x.location, Number(x.stock), x.old_name, x.note]; })) },
-      { name: '入庫紀錄', rows: [['日期', '品項名稱', '類型', '數量', '單價', '有效期限', '廠商', '經手人', '存放地點', '合約年度', '備註', '建立者']]
+      { name: '入庫紀錄', rows: [['日期', '品項名稱', '類型', '數量', '單價', '保存期限', '廠商', '經手人', '存放地點', '合約年度', '備註', '建立者']]
           .concat(r[1].map(function (x) { return [x.date, x.item_name, x.type, Number(x.qty), x.unit_price === null ? '' : Number(x.unit_price), x.expiry || '', x.vendor, x.handler, x.location, x.contract_year, x.note, x.created_by || '']; })) },
       { name: '領用紀錄', rows: [['日期', '品項名稱', '數量', '領用人', '登記人', '備註', '建立者']]
           .concat(r[2].map(function (x) { return [x.date, x.item_name, Number(x.qty), x.receiver, x.recorder, x.note, x.created_by || '']; })) }
@@ -434,7 +454,8 @@ var API = { get run() {
     o[k] = function () {
       if (!sb) return fail(new Error('尚未設定 Supabase：請在 index.html 上方貼上 SUPABASE_URL 和 SUPABASE_KEY'));
       map[k].apply(null, arguments).then(function (r) { ok(r); }, function (e) {
-        if (/JWT|not authenticated|permission denied/i.test(e.message)) { showLogin('登入逾時，請重新登入'); }
+        if (/JWT expired|not authenticated/i.test(e.message)) showLogin('登入逾時，請重新登入');
+        else if (/permission denied/i.test(e.message)) e = new Error('資料庫權限未開放（' + e.message + '），請管理者執行 3_補上權限.sql');
         fail(e);
       });
     };
@@ -457,8 +478,8 @@ async function doLogin() {
 async function doLogout() { await sb.auth.signOut(); location.reload(); }
 async function boot() {
   if (!sb) { showErr({ message: '尚未設定 Supabase：請在 index.html 上方貼上 SUPABASE_URL 和 SUPABASE_KEY' }); return; }
-  $('lgEmail').value = localStorage.getItem('lastEmail') || '';
   var s = (await sb.auth.getSession()).data.session;
+  $('lgEmail').value = localStorage.getItem('lastEmail') || '';
   if (s) { $('who').textContent = s.user.email; init(); } else showLogin();
 }
 
@@ -519,30 +540,36 @@ function refreshStock() {
   API.run.withSuccessHandler(function (items) { ITEMS = items; renderStock(); }).withFailureHandler(showErr).getItems();
 }
 function pickSt(f) { STF = f; renderStock(); }
+function expCell(it) {
+  if (!it.exp || it.stock <= 0) return '';
+  var es = expState(it), t = it.exp.replace(/-/g, '/') + (it.expN > 1 ? '<span class="muted" style="font-size:11px"> 等' + it.expN + '批</span>' : '');
+  return es === 'over' ? '<b style="color:#c62828">' + t + ' 已過期</b>' : (es === 'soon' ? '<b style="color:#e65100">' + t + ' 快到期</b>' : t);
+}
 function renderStock() {
   var q = $('stq').value.trim(), src = $('stsrc').value;
   var base = ITEMS.filter(function (it) { return (!src || it.source === src) && (!q || it.name.indexOf(q) >= 0 || it.cat.indexOf(q) >= 0); });
-  var cnt = { all: base.length, ok: 0, low: 0, zero: 0 };
-  base.forEach(function (it) { cnt[stockState(it)]++; });
-  var segs = [['all', '全部'], ['ok', '有庫存'], ['low', '低於最低庫存'], ['zero', '沒有庫存']];
+  var cnt = { all: base.length, ok: 0, low: 0, zero: 0, exp: 0 };
+  base.forEach(function (it) { cnt[stockState(it)]++; if (expState(it)) cnt.exp++; });
+  var segs = [['all', '全部'], ['ok', '有庫存'], ['low', '低於最低庫存'], ['zero', '沒有庫存'], ['exp', '即將到期／已過期']];
   $('stseg').innerHTML = segs.map(function (x) {
     return '<button class="chip' + (STF === x[0] ? ' on' : '') + '" onclick="pickSt(\'' + x[0] + '\')">' + x[1] + '<span class="c">' + cnt[x[0]] + '</span></button>';
   }).join('');
-  var list = base.filter(function (it) { return STF === 'all' || stockState(it) === STF; });
+  var list = base.filter(function (it) { return STF === 'all' || (STF === 'exp' ? !!expState(it) : stockState(it) === STF); });
   list.sort(function (a, b) { return (a.cat + a.name).localeCompare(b.cat + b.name, 'zh-Hant'); });
   var d = new Date();
   var h = '<h2 style="font-size:18px;margin:8px 0 4px">消耗品目前庫存表</h2><div class="muted">截至 ' + ymd(d).replace(/-/g, '/') + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) +
     '　共 ' + list.length + ' 項' + (src ? '（' + src + '）' : '') + '</div>';
   if (!list.length) { $('stock').innerHTML = h + '<p class="muted">沒有符合的品項。</p>'; return; }
-  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">庫存</th><th class="n wide">最低庫存</th><th>狀態</th></tr></thead>';
+  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">庫存</th><th class="n wide">最低庫存</th><th>保存期限</th><th>狀態</th></tr></thead>';
   var last = null;
   list.forEach(function (it) {
-    if (it.cat !== last) { h += '<tr class="cat"><td colspan="6">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
+    if (it.cat !== last) { h += '<tr class="cat"><td colspan="7">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
     var st = stockState(it), lbl = { ok: '正常', low: '偏低', zero: '無庫存' }[st];
     h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty">' + it.stock +
-      '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td><span class="badge ' + st + '">' + lbl + '</span></td></tr>';
+      '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td style="white-space:nowrap">' + expCell(it) +
+      '</td><td><span class="badge ' + st + '">' + lbl + '</span></td></tr>';
   });
-  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。</div>';
+  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。「保存期限」取目前庫存中最早到期的一批（先進先出推算），30 天內到期標橘色、已過期標紅色；入庫時填的保存期限才會顯示。</div>';
 }
 function mgmt(a) {
   if (!a) return '';
@@ -649,7 +676,7 @@ function row(it) {
       '<button type="button" onclick="step(this,-1)">−</button>' +
       '<input class="qty" type="number" min="1" step="1" inputmode="numeric" value="' + esc(s.qty) + '" oninput="setQty(this)">' +
       '<button type="button" onclick="step(this,1)">＋</button></div>' +
-      (MODE === 'in' ? '<span class="lbl">有效期限</span><input class="exp" type="date" value="' + (s.exp || '') + '" onchange="setExp(this)">' : '') +
+      (MODE === 'in' ? '<span class="lbl">保存期限</span><input class="exp" type="date" value="' + (s.exp || '') + '" onchange="setExp(this)">' : '') +
       '</div>';
   }
   return h;
