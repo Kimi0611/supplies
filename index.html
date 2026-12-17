@@ -246,8 +246,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -270,16 +270,18 @@ async function fetchAll(table, cols, order) {      // 一次最多 1000 筆，�
 
 async function dbItems() {
   var res = await Promise.all([fetchAll('item_stock', 'id,name,spec,category,source,min_stock,location,stock', 'id'),
-                               fetchAll('stock_in', 'id,date,item_name,qty,expiry', 'id')]);
-  var ins = {};
+                               fetchAll('stock_in', 'id,date,item_name,qty,expiry', 'id'),
+                               fetchAll('stock_out', 'id,item_name,qty,expiry', 'id')]);
+  var ins = {}, outx = {};
   res[1].forEach(function (r) { (ins[r.item_name] = ins[r.item_name] || []).push(r); });
+  res[2].forEach(function (r) { if (r.expiry) (outx[r.item_name] = outx[r.item_name] || []).push({ qty: -Number(r.qty), expiry: r.expiry }); });
   return res[0].map(function (r) {
     var it = { id: r.id, name: r.name, spec: r.spec || '', cat: r.category || '其他', source: r.source,
                safety: r.min_stock === null ? null : Number(r.min_stock), stock: Number(r.stock) || 0, loc: r.location || '', exp: '', expN: 0 };
     // 先進先出：目前庫存視為最近幾批入庫剩下的，逐批算出每個保存期限還剩幾個
-    // 「盤點調整」的負數若有填保存期限，代表是從那一批扣掉（用來把某一批的數量調準）
+    // 出庫有選批次、或「盤點調整」負數有填保存期限的，代表是從那一批扣掉
     var list = (ins[r.name] || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : b.id - a.id); });
-    var neg = list.filter(function (x) { return Number(x.qty) < 0 && x.expiry; });
+    var neg = list.filter(function (x) { return Number(x.qty) < 0 && x.expiry; }).concat(outx[r.name] || []);
     var left = it.stock + neg.reduce(function (s, x) { return s - Number(x.qty); }, 0);
     var bat = {}, noExp = 0;
     for (var i = 0; i < list.length && left > 0; i++) {
@@ -288,7 +290,7 @@ async function dbItems() {
       if (list[i].expiry) bat[list[i].expiry] = (bat[list[i].expiry] || 0) + take; else noExp += take;
       left -= take;
     }
-    neg.forEach(function (x) { if (bat[x.expiry] !== undefined) bat[x.expiry] += Number(x.qty); });
+    neg.forEach(function (x) { bat[x.expiry] = (bat[x.expiry] || 0) + Number(x.qty); });
     var ks = Object.keys(bat).filter(function (k) { return bat[k] > 0; }).sort();
     it.batches = ks.map(function (k) { return { exp: k, qty: bat[k] }; });
     it.noExpQty = ks.length ? noExp : 0;
@@ -315,11 +317,11 @@ async function dbTx() {
 }
 async function dbRecent(q) {
   var qi = sb.from('stock_in').select('id,date,item_name,qty,handler,type,expiry,note').order('date', { ascending: false }).order('id', { ascending: false }).limit(q ? 50 : 15);
-  var qo = sb.from('stock_out').select('id,date,item_name,qty,receiver,note').order('date', { ascending: false }).order('id', { ascending: false }).limit(q ? 50 : 15);
+  var qo = sb.from('stock_out').select('id,date,item_name,qty,receiver,expiry,note').order('date', { ascending: false }).order('id', { ascending: false }).limit(q ? 50 : 15);
   if (q) { qi = qi.ilike('item_name', '%' + q + '%'); qo = qo.ilike('item_name', '%' + q + '%'); }
   var a = chk(await qi), b = chk(await qo);
   var out = a.map(function (r) { return { kind: '入庫', k: 'in', id: r.id, raw: r.date, date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.handler || '', type: r.type || '', exp: r.expiry || '', note: r.note || '' }; })
-    .concat(b.map(function (r) { return { kind: '出庫', k: 'out', id: r.id, raw: r.date, date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.receiver || '', note: r.note || '' }; }));
+    .concat(b.map(function (r) { return { kind: '出庫', k: 'out', id: r.id, raw: r.date, date: fmtD(toDate(r.date)), sortKey: toDate(r.date).getTime() * 1e6 + r.id, name: r.item_name, qty: r.qty, who: r.receiver || '', exp: r.expiry || '', note: r.note || '' }; }));
   out.sort(function (x, y) { return y.sortKey - x.sortKey; });
   return out.slice(0, q ? 100 : 15);
 }
@@ -465,8 +467,8 @@ async function exportAll() {
           .concat(r[0].map(function (x) { return [x.id, x.name, x.spec, x.category, x.source, x.min_stock === null ? '' : x.min_stock, x.location, Number(x.stock), x.old_name, x.note]; })) },
       { name: '入庫紀錄', rows: [['日期', '品項名稱', '類型', '數量', '單價', '保存期限', '廠商', '經手人', '存放地點', '合約年度', '備註', '建立者']]
           .concat(r[1].map(function (x) { return [x.date, x.item_name, x.type, Number(x.qty), x.unit_price === null ? '' : Number(x.unit_price), x.expiry || '', x.vendor, x.handler, x.location, x.contract_year, x.note, x.created_by || '']; })) },
-      { name: '領用紀錄', rows: [['日期', '品項名稱', '數量', '領用人', '登記人', '備註', '建立者']]
-          .concat(r[2].map(function (x) { return [x.date, x.item_name, Number(x.qty), x.receiver, x.recorder, x.note, x.created_by || '']; })) }
+      { name: '領用紀錄', rows: [['日期', '品項名稱', '數量', '保存期限(批次)', '領用人', '登記人', '備註', '建立者']]
+          .concat(r[2].map(function (x) { return [x.date, x.item_name, Number(x.qty), x.expiry || '', x.receiver, x.recorder, x.note, x.created_by || '']; })) }
     ], '消耗品資料_' + ymd(new Date()).replace(/-/g, '') + '.xlsx');
     showOk('已下載全部資料。');
   } catch (e) { showErr(e); }
@@ -583,31 +585,46 @@ function expCell(it) {
   if (it.noExpQty > 0) rows.push('<span class="muted">未填期限 ×' + it.noExpQty + '</span>');
   return rows.join('<br>');
 }
+function stockRows(it) {           // 一個保存期限一列
+  var bs = (it.batches || []).map(function (b) { return { exp: b.exp, qty: b.qty }; });
+  if (it.noExpQty > 0) bs.push({ exp: '', qty: it.noExpQty });
+  if (!bs.length) bs.push({ exp: '', qty: it.stock });
+  return bs.map(function (b, i) { return { it: it, exp: b.exp, qty: b.qty, first: i === 0, n: bs.length }; });
+}
+function batchCell(r) {
+  if (!r.exp) return r.n > 1 ? '<span class="muted">未填期限</span>' : '';
+  var es = r.qty > 0 ? dayState(r.exp) : '', t = r.exp.replace(/-/g, '/');
+  return es === 'over' ? '<b style="color:#c62828">' + t + ' 已過期</b>' : (es === 'soon' ? '<b style="color:#e65100">' + t + ' 快到期</b>' : t);
+}
 function renderStock() {
   var q = $('stq').value.trim(), src = $('stsrc').value;
   var base = ITEMS.filter(function (it) { return (!src || it.source === src) && (!q || it.name.indexOf(q) >= 0 || it.cat.indexOf(q) >= 0); });
-  var cnt = { all: base.length, ok: 0, low: 0, zero: 0, exp: 0 };
-  base.forEach(function (it) { cnt[stockState(it)]++; if (expState(it)) cnt.exp++; });
+  var rows = [];
+  base.forEach(function (it) { rows = rows.concat(stockRows(it)); });
+  var rowExp = function (r) { return r.exp && r.qty > 0 && !!dayState(r.exp); };
+  var cnt = { all: rows.length, ok: 0, low: 0, zero: 0, exp: 0 };
+  rows.forEach(function (r) { cnt[stockState(r.it)]++; if (rowExp(r)) cnt.exp++; });
   var segs = [['all', '全部'], ['ok', '有庫存'], ['low', '低於最低庫存'], ['zero', '沒有庫存'], ['exp', '即將到期／已過期']];
   $('stseg').innerHTML = segs.map(function (x) {
     return '<button class="chip' + (STF === x[0] ? ' on' : '') + '" onclick="pickSt(\'' + x[0] + '\')">' + x[1] + '<span class="c">' + cnt[x[0]] + '</span></button>';
   }).join('');
-  var list = base.filter(function (it) { return STF === 'all' || (STF === 'exp' ? !!expState(it) : stockState(it) === STF); });
-  list.sort(function (a, b) { return (a.cat + a.name).localeCompare(b.cat + b.name, 'zh-Hant'); });
+  var list = rows.filter(function (r) { return STF === 'all' || (STF === 'exp' ? rowExp(r) : stockState(r.it) === STF); });
+  list.sort(function (a, b) { return (a.it.cat + a.it.name).localeCompare(b.it.cat + b.it.name, 'zh-Hant') || (a.exp || '9').localeCompare(b.exp || '9'); });
   var d = new Date();
   var h = '<h2 style="font-size:18px;margin:8px 0 4px">消耗品目前庫存表</h2><div class="muted">截至 ' + ymd(d).replace(/-/g, '/') + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) +
-    '　共 ' + list.length + ' 項' + (src ? '（' + src + '）' : '') + '</div>';
+    '　共 ' + list.length + ' 列' + (src ? '（' + src + '）' : '') + '（同一品項有不同保存期限時，一個期限一列）</div>';
   if (!list.length) { $('stock').innerHTML = h + '<p class="muted">沒有符合的品項。</p>'; return; }
-  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">庫存</th><th class="n wide">最低庫存</th><th>保存期限</th><th>狀態</th><th class="no-print"></th></tr></thead>';
+  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th>保存期限</th><th class="n">數量</th><th class="n wide">品項合計</th><th class="n wide">最低庫存</th><th>狀態</th><th class="no-print"></th></tr></thead>';
   var last = null;
-  list.forEach(function (it) {
-    if (it.cat !== last) { h += '<tr class="cat"><td colspan="8">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
+  list.forEach(function (r) {
+    var it = r.it;
+    if (it.cat !== last) { h += '<tr class="cat"><td colspan="9">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
     var st = stockState(it), lbl = { ok: '正常', low: '偏低', zero: '無庫存' }[st];
-    h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty">' + it.stock +
-      '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td style="white-space:nowrap">' + expCell(it) +
+    h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td style="white-space:nowrap">' + batchCell(r) +
+      '</td><td class="qty">' + r.qty + '</td><td class="n wide">' + (r.n > 1 ? it.stock : '') + '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) +
       '</td><td><span class="badge ' + st + '">' + lbl + '</span></td><td class="no-print"><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td></tr>';
   });
-  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。「保存期限」逐批列出目前庫存每一批的到期日與數量（先進先出推算），30 天內到期標橘色、已過期標紅色；入庫時填的保存期限才會顯示。</div>';
+  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷，依品項合計判斷。同一品項有不同保存期限時一個期限一列；出庫有選批次的會從那一批扣，沒選的依先進先出推算。30 天內到期標橘色、已過期標紅色。</div>';
 }
 function mgmt(a) {
   if (!a) return '';
@@ -714,10 +731,21 @@ function row(it) {
       '<button type="button" onclick="step(this,-1)">−</button>' +
       '<input class="qty" type="number" min="1" step="1" inputmode="numeric" value="' + esc(s.qty) + '" oninput="setQty(this)">' +
       '<button type="button" onclick="step(this,1)">＋</button></div>' +
-      (MODE === 'in' ? '<span class="lbl">保存期限</span><input class="exp" type="date" value="' + (s.exp || '') + '" onchange="setExp(this)">' : '') +
+      (MODE === 'in' ? '<span class="lbl">保存期限</span><input class="exp" type="date" value="' + (s.exp || '') + '" onchange="setExp(this)">' : batchSelect(it, s)) +
       '</div>';
   }
   return h;
+}
+// 出庫：選要領哪一批（保存期限）
+function batchOpts(it) {
+  var o = (it.batches || []).map(function (b) { return { exp: b.exp, qty: b.qty, t: b.exp.replace(/-/g, '/') + '（剩 ' + b.qty + '）' }; });
+  if (o.length && it.noExpQty > 0) o.push({ exp: '', qty: it.noExpQty, t: '未填期限（剩 ' + it.noExpQty + '）' });
+  return o;
+}
+function batchSelect(it, s) {
+  var o = batchOpts(it); if (!o.length) return '';
+  return '<span class="lbl">批次</span><select class="exp" style="width:auto;padding:6px" onchange="setExp(this)">' + o.map(function (b) {
+    return '<option value="' + b.exp + '"' + (b.exp === s.exp ? ' selected' : '') + '>' + b.t + '</option>'; }).join('') + '</select>';
 }
 function openAdd() {
   var cats = {}; ITEMS.forEach(function (it) { cats[it.cat] = 1; });
@@ -748,7 +776,11 @@ function nameOf(el) { var n = el.closest('[data-n]'); return n ? n.getAttribute(
 function rowClick(ev, el) {
   if (el.classList.contains('off')) return;
   var n = el.getAttribute('data-n');
-  if (SEL[n]) delete SEL[n]; else SEL[n] = { qty: 1, exp: '' };
+  if (SEL[n]) delete SEL[n];
+  else {
+    var it = ITEMS.filter(function (x) { return x.name === n; })[0], o = MODE === 'out' && it ? batchOpts(it) : [];
+    SEL[n] = { qty: 1, exp: o.length ? o[0].exp : '' };   // 預設最早到期的那批
+  }
   render();
   if (SEL[n]) {
     var ed = document.querySelector('.edit[data-n="' + cssq(n) + '"] input.qty');
@@ -779,8 +811,16 @@ function submit() {
   var payload = {
     mode: MODE, date: $('date').value, person: $('person').value.trim(),
     receiver: $('receiver').value.trim(), type: $('type').value, note: $('note').value.trim(),
-    lines: Object.keys(SEL).map(function (n) { return { name: n, qty: SEL[n].qty, exp: MODE === 'in' ? SEL[n].exp : '' }; })
+    lines: Object.keys(SEL).map(function (n) { return { name: n, qty: SEL[n].qty, exp: SEL[n].exp || '' }; })
   };
+  if (MODE === 'out') {
+    var over = payload.lines.filter(function (l) {
+      var it = ITEMS.filter(function (x) { return x.name === l.name; })[0], b = it ? batchOpts(it).filter(function (o) { return o.exp === l.exp; })[0] : null;
+      return b && Number(l.qty) > b.qty;
+    });
+    if (over.length) return showErr({ message: '這一批數量不夠：' + over.map(function (l) { return '「' + l.name + '」' + (l.exp ? l.exp.replace(/-/g, '/') + ' 那批' : '未填期限') + '只剩 ' +
+      batchOpts(ITEMS.filter(function (x) { return x.name === l.name; })[0]).filter(function (o) { return o.exp === l.exp; })[0].qty; }).join('、') + '，請改數量或分兩次領。' });
+  }
   if (!payload.person) return showErr({ message: '請填寫填表人' });
   if (MODE === 'out' && !payload.receiver) return showErr({ message: '請填寫領用人' });
   localStorage.setItem('person', payload.person);
@@ -823,7 +863,8 @@ function editRecord(i) {
     '<div><label>數量</label><input type="number" id="eQty" min="0" step="any" value="' + esc(r.qty) + '"></div>' +
     '<div style="grid-column:1/3"><label>品項</label><select id="eName">' + itemOptions(r.name) + '</select></div>' +
     '<div><label>' + (isIn ? '經手人' : '領用人') + '</label><input id="eWho" value="' + esc(r.who) + '"></div>' +
-    (isIn ? '<div><label>類型</label><input id="eType" value="' + esc(r.type) + '"></div><div><label>保存期限</label><input type="date" id="eExp" value="' + esc(r.exp) + '"></div>' : '') +
+    (isIn ? '<div><label>類型</label><input id="eType" value="' + esc(r.type) + '"></div>' : '') +
+    '<div><label>' + (isIn ? '保存期限' : '領的是哪一批（保存期限）') + '</label><input type="date" id="eExp" value="' + esc(r.exp) + '"></div>' +
     '<div style="grid-column:1/3"><label>備註</label><input id="eNote" value="' + esc(r.note) + '"></div></div>' +
     '<div class="acts"><button class="btn primary" onclick="saveRecord(' + i + ')">儲存修改</button><button class="btn" onclick="closeModal()">取消</button>' +
     '<button class="btn danger" onclick="delRecord(' + i + ')">刪除這筆</button></div>');
@@ -837,7 +878,8 @@ function afterChange(msg) {
 }
 function saveRecord(i) {
   var r = RECENT[i], f = { date: $('eDate').value, name: $('eName').value, qty: $('eQty').value, who: $('eWho').value.trim(), note: $('eNote').value.trim() };
-  if (r.k === 'in') { f.type = $('eType').value.trim(); f.exp = $('eExp').value; }
+  f.exp = $('eExp').value;
+  if (r.k === 'in') f.type = $('eType').value.trim();
   API.run.withSuccessHandler(afterChange('已修改這筆' + r.kind + '紀錄。')).withFailureHandler(function (e) { alert(e.message); }).updateRecord(r.k, r.id, f);
 }
 function delRecord(i) {
