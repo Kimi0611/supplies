@@ -132,6 +132,7 @@
   .recbar { display: flex; gap: 8px; margin-bottom: 8px; }
   .recbar input { flex: 1; }
   @media print { .mini, #modal { display: none !important; } }
+.sttbl td{vertical-align:top}.sttbl th,.sttbl .mini{white-space:nowrap}.sttbl tr.g1 td{border-top:2px solid #cfd8dc}
 </style>
 </head>
 <body class="out">
@@ -246,8 +247,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -602,8 +603,8 @@ function renderStock() {
   var rows = [];
   base.forEach(function (it) { rows = rows.concat(stockRows(it)); });
   var rowExp = function (r) { return r.exp && r.qty > 0 && !!dayState(r.exp); };
-  var cnt = { all: rows.length, ok: 0, low: 0, zero: 0, exp: 0 };
-  rows.forEach(function (r) { cnt[stockState(r.it)]++; if (rowExp(r)) cnt.exp++; });
+  var cnt = { all: base.length, ok: 0, low: 0, zero: 0, exp: 0 };
+  base.forEach(function (it) { cnt[stockState(it)]++; if (stockRows(it).some(rowExp)) cnt.exp++; });
   var segs = [['all', '全部'], ['ok', '有庫存'], ['low', '低於最低庫存'], ['zero', '沒有庫存'], ['exp', '即將到期／已過期']];
   $('stseg').innerHTML = segs.map(function (x) {
     return '<button class="chip' + (STF === x[0] ? ' on' : '') + '" onclick="pickSt(\'' + x[0] + '\')">' + x[1] + '<span class="c">' + cnt[x[0]] + '</span></button>';
@@ -612,19 +613,28 @@ function renderStock() {
   list.sort(function (a, b) { return (a.it.cat + a.it.name).localeCompare(b.it.cat + b.it.name, 'zh-Hant') || (a.exp || '9').localeCompare(b.exp || '9'); });
   var d = new Date();
   var h = '<h2 style="font-size:18px;margin:8px 0 4px">消耗品目前庫存表</h2><div class="muted">截至 ' + ymd(d).replace(/-/g, '/') + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) +
-    '　共 ' + list.length + ' 列' + (src ? '（' + src + '）' : '') + '（同一品項有不同保存期限時，一個期限一列）</div>';
+    '　共 ' + (function () { var k = {}; list.forEach(function (r) { k[r.it.id] = 1; }); return Object.keys(k).length; })() + ' 項' + (src ? '（' + src + '）' : '') + '</div>';
   if (!list.length) { $('stock').innerHTML = h + '<p class="muted">沒有符合的品項。</p>'; return; }
-  h += '<table><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th>保存期限</th><th class="n">數量</th><th class="n wide">品項合計</th><th class="n wide">最低庫存</th><th>狀態</th><th class="no-print"></th></tr></thead>';
-  var last = null;
-  list.forEach(function (r) {
-    var it = r.it;
+  // 同一品項的各批放在一起：品項、合計只寫一次（合併儲存格），右邊一批一行
+  h += '<table class="sttbl"><thead><tr><th>品項</th><th class="wide">規格/單位</th><th>來源</th><th class="n">總庫存</th><th>保存期限</th><th class="n">這批數量</th><th class="n wide">最低庫存</th><th>狀態</th><th class="no-print"></th></tr></thead>';
+  var last = null, groups = [];
+  list.forEach(function (r) { var g = groups[groups.length - 1]; if (g && g.it === r.it) g.rows.push(r); else groups.push({ it: r.it, rows: [r] }); });
+  groups.forEach(function (g) {
+    var it = g.it, n = g.rows.length, rs = n > 1 ? ' rowspan="' + n + '"' : '';
     if (it.cat !== last) { h += '<tr class="cat"><td colspan="9">' + esc(it.cat) + '</td></tr>'; last = it.cat; }
     var st = stockState(it), lbl = { ok: '正常', low: '偏低', zero: '無庫存' }[st];
-    h += '<tr><td>' + esc(it.name) + '</td><td class="wide">' + esc(it.spec) + '</td><td style="white-space:nowrap">' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td style="white-space:nowrap">' + batchCell(r) +
-      '</td><td class="qty">' + r.qty + '</td><td class="n wide">' + (r.n > 1 ? it.stock : '') + '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) +
-      '</td><td><span class="badge ' + st + '">' + lbl + '</span></td><td class="no-print"><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td></tr>';
+    g.rows.forEach(function (r, i) {
+      var top = i === 0 ? ' class="g1"' : '';
+      h += '<tr' + top + '>';
+      if (i === 0) h += '<td' + rs + '>' + esc(it.name) + (n > 1 ? '<div class="muted" style="font-size:11px">' + n + ' 批</div>' : '') + '</td><td class="wide"' + rs + '>' + esc(it.spec) +
+        '</td><td style="white-space:nowrap"' + rs + '>' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty"' + rs + '>' + it.stock + '</td>';
+      h += '<td style="white-space:nowrap">' + batchCell(r) + '</td><td class="n">' + (n > 1 ? r.qty : '') + '</td>';
+      if (i === 0) h += '<td class="n wide"' + rs + '>' + (it.safety === null ? '' : it.safety) + '</td><td' + rs + '><span class="badge ' + st + '">' + lbl +
+        '</span></td><td class="no-print"' + rs + '><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td>';
+      h += '</tr>';
+    });
   });
-  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷，依品項合計判斷。同一品項有不同保存期限時一個期限一列；出庫有選批次的會從那一批扣，沒選的依先進先出推算。30 天內到期標橘色、已過期標紅色。</div>';
+  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷，依總庫存判斷。同一品項有不同保存期限時，右邊一個期限一行；出庫有選批次的會從那一批扣，沒選的依先進先出推算。30 天內到期標橘色、已過期標紅色。</div>';
 }
 function mgmt(a) {
   if (!a) return '';
