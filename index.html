@@ -246,8 +246,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -276,23 +276,33 @@ async function dbItems() {
   return res[0].map(function (r) {
     var it = { id: r.id, name: r.name, spec: r.spec || '', cat: r.category || '其他', source: r.source,
                safety: r.min_stock === null ? null : Number(r.min_stock), stock: Number(r.stock) || 0, loc: r.location || '', exp: '', expN: 0 };
-    // 先進先出：目前庫存視為最近幾批入庫剩下的，取其中最早的保存期限
-    var left = it.stock, list = (ins[r.name] || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : b.id - a.id); });
-    var exps = {};
+    // 先進先出：目前庫存視為最近幾批入庫剩下的，逐批算出每個保存期限還剩幾個
+    // 「盤點調整」的負數若有填保存期限，代表是從那一批扣掉（用來把某一批的數量調準）
+    var list = (ins[r.name] || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : b.id - a.id); });
+    var neg = list.filter(function (x) { return Number(x.qty) < 0 && x.expiry; });
+    var left = it.stock + neg.reduce(function (s, x) { return s - Number(x.qty); }, 0);
+    var bat = {}, noExp = 0;
     for (var i = 0; i < list.length && left > 0; i++) {
       var q = Number(list[i].qty) || 0; if (q <= 0) continue;
-      if (list[i].expiry) exps[list[i].expiry] = 1;
-      left -= q;
+      var take = Math.min(q, left);
+      if (list[i].expiry) bat[list[i].expiry] = (bat[list[i].expiry] || 0) + take; else noExp += take;
+      left -= take;
     }
-    var ks = Object.keys(exps).sort();
+    neg.forEach(function (x) { if (bat[x.expiry] !== undefined) bat[x.expiry] += Number(x.qty); });
+    var ks = Object.keys(bat).filter(function (k) { return bat[k] > 0; }).sort();
+    it.batches = ks.map(function (k) { return { exp: k, qty: bat[k] }; });
+    it.noExpQty = ks.length ? noExp : 0;
     if (ks.length) { it.exp = ks[0]; it.expN = ks.length; }
     return it;
   });
 }
 function expState(it) {           // '' | 'soon'（30 天內）| 'over'（已過期）
   if (!it.exp || it.stock <= 0) return '';
+  return dayState(it.exp);
+}
+function dayState(exp) {
   var today = new Date(); today.setHours(0, 0, 0, 0);
-  var days = Math.round((toDate(it.exp) - today) / 86400000);
+  var days = Math.round((toDate(exp) - today) / 86400000);
   return days < 0 ? 'over' : (days <= 30 ? 'soon' : '');
 }
 async function dbTx() {
@@ -565,8 +575,13 @@ function refreshStock() {
 function pickSt(f) { STF = f; renderStock(); }
 function expCell(it) {
   if (!it.exp || it.stock <= 0) return '';
-  var es = expState(it), t = it.exp.replace(/-/g, '/') + (it.expN > 1 ? '<span class="muted" style="font-size:11px"> 等' + it.expN + '批</span>' : '');
-  return es === 'over' ? '<b style="color:#c62828">' + t + ' 已過期</b>' : (es === 'soon' ? '<b style="color:#e65100">' + t + ' 快到期</b>' : t);
+  // 每一批一行：保存期限 ×數量
+  var rows = (it.batches || []).map(function (b) {
+    var es = dayState(b.exp), t = b.exp.replace(/-/g, '/') + ' <span class="muted">×' + b.qty + '</span>';
+    return es === 'over' ? '<b style="color:#c62828">' + t + ' 已過期</b>' : (es === 'soon' ? '<b style="color:#e65100">' + t + ' 快到期</b>' : t);
+  });
+  if (it.noExpQty > 0) rows.push('<span class="muted">未填期限 ×' + it.noExpQty + '</span>');
+  return rows.join('<br>');
 }
 function renderStock() {
   var q = $('stq').value.trim(), src = $('stsrc').value;
@@ -592,7 +607,7 @@ function renderStock() {
       '</td><td class="n wide">' + (it.safety === null ? '' : it.safety) + '</td><td style="white-space:nowrap">' + expCell(it) +
       '</td><td><span class="badge ' + st + '">' + lbl + '</span></td><td class="no-print"><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td></tr>';
   });
-  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。「保存期限」取目前庫存中最早到期的一批（先進先出推算），30 天內到期標橘色、已過期標紅色；入庫時填的保存期限才會顯示。</div>';
+  $('stock').innerHTML = h + '</table><div class="hint no-print" style="font-size:12px;color:#757575;margin-top:6px">「偏低」需在 Supabase 的 items 資料表填入最低庫存（min_stock）才會判斷。「保存期限」逐批列出目前庫存每一批的到期日與數量（先進先出推算），30 天內到期標橘色、已過期標紅色；入庫時填的保存期限才會顯示。</div>';
 }
 function mgmt(a) {
   if (!a) return '';
