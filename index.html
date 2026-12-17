@@ -132,7 +132,12 @@
   .recbar { display: flex; gap: 8px; margin-bottom: 8px; }
   .recbar input { flex: 1; }
   @media print { .mini, #modal { display: none !important; } }
-.sttbl td{vertical-align:top}.sttbl th,.sttbl .mini{white-space:nowrap}.sttbl tr.g1 td{border-top:2px solid #cfd8dc}
+.sttbl{border-collapse:collapse}
+.sttbl th,.sttbl td{border:1px solid #cfd8dc;padding:6px 8px;vertical-align:middle}
+.sttbl th{white-space:nowrap;text-align:center;background:#eceff1}
+.sttbl td.n,.sttbl td.qty,.sttbl th.n{text-align:center}
+.sttbl .mini{white-space:nowrap}
+.sttbl tr.cat td{border-left:0;border-right:0}
 </style>
 </head>
 <body class="out">
@@ -247,8 +252,8 @@
  *   SUPABASE_URL ：Project URL，例如 https://abcdefgh.supabase.co
  *   SUPABASE_KEY ：Publishable key（sb_publishable_ 開頭）。這把鑰匙可以公開，資料由登入權限保護。
  * ====================================================================== */
-var SUPABASE_URL = 'https://yvwbzavkvrmrdfxybmvq.supabase.co';
-var SUPABASE_KEY = 'sb_publishable_Mb3zY2Kk9ikCWp84tMJBdQ_kI69iDNB';
+var SUPABASE_URL = '請貼上 Project URL';
+var SUPABASE_KEY = '請貼上 Publishable key';
 
 var sb = (window.supabase && SUPABASE_URL.indexOf('https://') === 0) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
@@ -284,17 +289,19 @@ async function dbItems() {
     var list = (ins[r.name] || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : b.id - a.id); });
     var neg = list.filter(function (x) { return Number(x.qty) < 0 && x.expiry; }).concat(outx[r.name] || []);
     var left = it.stock + neg.reduce(function (s, x) { return s - Number(x.qty); }, 0);
-    var bat = {}, noExp = 0;
+    var bat = {}, noExp = 0, bids = {};
     for (var i = 0; i < list.length && left > 0; i++) {
       var q = Number(list[i].qty) || 0; if (q <= 0) continue;
       var take = Math.min(q, left);
       if (list[i].expiry) bat[list[i].expiry] = (bat[list[i].expiry] || 0) + take; else noExp += take;
+      (bids[list[i].expiry || ''] = bids[list[i].expiry || ''] || []).push(list[i].id);
       left -= take;
     }
     neg.forEach(function (x) { bat[x.expiry] = (bat[x.expiry] || 0) + Number(x.qty); });
     var ks = Object.keys(bat).filter(function (k) { return bat[k] > 0; }).sort();
     it.batches = ks.map(function (k) { return { exp: k, qty: bat[k] }; });
     it.noExpQty = ks.length ? noExp : 0;
+    it.batchIds = bids;
     if (ks.length) { it.exp = ks[0]; it.expN = ks.length; }
     return it;
   });
@@ -485,6 +492,7 @@ var API = { get run() {
               updateRecord: function (k, id, f) { return sb.rpc('update_record', { kind: k, rid: id, f: f }).then(chk); },
               deleteRecord: function (k, id) { return sb.rpc('delete_record', { kind: k, rid: id }).then(chk); },
               updateItem: function (id, f) { return sb.rpc('update_item', { iid: id, f: f }).then(chk); },
+              updateBatches: function (n, ch, d, p, note) { return sb.rpc('update_batches', { p_name: n, changes: ch, p_date: d || null, p_person: p, p_note: note }).then(chk); },
               adjustStock: function (n, q, d, p, note) { return sb.rpc('adjust_stock', { p_name: n, actual: Number(q), p_date: d || null, p_person: p, p_note: note }).then(chk); } };
   Object.keys(map).forEach(function (k) {
     o[k] = function () {
@@ -628,7 +636,7 @@ function renderStock() {
       h += '<tr' + top + '>';
       if (i === 0) h += '<td' + rs + '>' + esc(it.name) + (n > 1 ? '<div class="muted" style="font-size:11px">' + n + ' 批</div>' : '') + '</td><td class="wide"' + rs + '>' + esc(it.spec) +
         '</td><td style="white-space:nowrap"' + rs + '>' + (it.source === '庇護工場合約' ? '庇護' : '院') + '</td><td class="qty"' + rs + '>' + it.stock + '</td>';
-      h += '<td style="white-space:nowrap">' + batchCell(r) + '</td><td class="n">' + (n > 1 ? r.qty : '') + '</td>';
+      h += '<td style="white-space:nowrap">' + batchCell(r) + '</td><td class="n">' + r.qty + '</td>';
       if (i === 0) h += '<td class="n wide"' + rs + '>' + (it.safety === null ? '' : it.safety) + '</td><td' + rs + '><span class="badge ' + st + '">' + lbl +
         '</span></td><td class="no-print"' + rs + '><button class="mini" onclick="editItem(\'' + esc(it.id) + '\')">修改</button></td>';
       h += '</tr>';
@@ -908,11 +916,39 @@ function editItem(id) {
     '<div><label>最低庫存（空白＝不提醒）</label><input type="number" min="0" id="iMin" value="' + (it.safety === null ? '' : it.safety) + '"></div>' +
     '<div style="grid-column:1/3"><label>存放地點</label><input id="iLoc" value="' + esc(it.loc || '') + '"></div></div>' +
     '<div class="acts"><button class="btn primary" onclick="saveItemEdit(\'' + esc(it.id) + '\')">儲存品項資料</button><button class="btn" onclick="closeModal()">取消</button></div>' +
-    '<div class="sec"><b>盤點調整庫存</b><div class="muted" style="font-size:12px">系統目前庫存 <b>' + it.stock + '</b>。輸入實際點到的數量，系統會自動補一筆「盤點調整」紀錄，讓庫存變成這個數字。</div>' +
+    batchEditor(it) +
+    '<div class="sec"><b>盤點調整庫存（只改總數）</b><div class="muted" style="font-size:12px">系統目前庫存 <b>' + it.stock + '</b>。輸入實際點到的數量，系統會自動補一筆「盤點調整」紀錄，讓庫存變成這個數字。</div>' +
     '<div class="row2"><div><label>實際數量</label><input type="number" min="0" step="any" id="aQty" value="' + it.stock + '"></div>' +
     '<div><label>盤點日期</label><input type="date" id="aDate" value="' + ymd(new Date()) + '"></div>' +
     '<div style="grid-column:1/3"><label>備註（選填）</label><input id="aNote" placeholder="例如：年終盤點、破損報廢"></div></div>' +
     '<div class="acts"><button class="btn primary" onclick="doAdjust(\'' + esc(it.id) + '\')">調整庫存</button></div></div>');
+}
+// 修改各批的保存期限與數量
+var BED = null;
+function batchEditor(it) {
+  BED = { id: it.id, rows: stockRows(it).filter(function (r) { return r.qty > 0; }) };
+  if (!BED.rows.length) return '';
+  return '<div class="sec"><b>各批保存期限與數量</b><div class="muted" style="font-size:12px">直接改日期或數量，按「儲存各批」。改數量會自動補一筆該批的「盤點調整」紀錄。</div>' +
+    '<table class="sttbl" style="width:100%;margin-top:6px"><tr><th>保存期限</th><th>數量</th></tr>' +
+    BED.rows.map(function (r, i) {
+      return '<tr><td><input type="date" id="bExp' + i + '" value="' + (r.exp || '') + '"></td><td><input type="number" min="0" step="any" id="bQty' + i + '" value="' + r.qty + '" style="width:100px"></td></tr>';
+    }).join('') + '</table>' +
+    '<div class="row2"><div><label>日期</label><input type="date" id="bDate" value="' + ymd(new Date()) + '"></div>' +
+    '<div><label>備註（選填）</label><input id="bNote" placeholder="例如：依子瑄盤點"></div></div>' +
+    '<div class="acts"><button class="btn primary" onclick="saveBatches()">儲存各批</button></div></div>';
+}
+function saveBatches() {
+  var it = ITEMS.filter(function (x) { return x.id === BED.id; })[0], ch = [];
+  BED.rows.forEach(function (r, i) {
+    var ne = $('bExp' + i).value, nq = $('bQty' + i).value;
+    if (nq === '' || Number(nq) < 0) return;
+    if (ne !== (r.exp || '') || Number(nq) !== r.qty)
+      ch.push({ old_exp: r.exp || '', new_exp: ne, old_qty: r.qty, new_qty: Number(nq), ids: (it.batchIds || {})[r.exp || ''] || [] });
+  });
+  if (!ch.length) return alert('各批都沒有變更');
+  if (!confirm('確定儲存「' + it.name + '」' + ch.length + ' 批的修改？')) return;
+  API.run.withSuccessHandler(afterChange('已更新「' + it.name + '」各批保存期限與數量。')).withFailureHandler(function (e) { alert(e.message); })
+    .updateBatches(it.name, ch, $('bDate').value, $('person').value.trim(), $('bNote').value.trim());
 }
 function saveItemEdit(id) {
   var f = { name: $('iName').value.trim(), spec: $('iSpec').value.trim(), cat: $('iCat').value.trim(), source: $('iSrc').value, min: $('iMin').value, loc: $('iLoc').value.trim() };
